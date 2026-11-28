@@ -30,7 +30,7 @@ When the venv went missing, every Safe Clock-In/Out failed with
 cp .env.example .env
 ```
 
-`.env` holds 1Password references, never values. `scripts/auth.py` resolves each
+`.env` holds DeLoSecrets references, never values. `scripts/auth.py` resolves each
 `op://` value with `op read` at run time, using `OP_SERVICE_ACCOUNT_TOKEN` (n8n's
 launcher exports it) or your op session. The item is "Orwell - Triumph timesheet
 portal (saashr)" in DeLoSecrets:
@@ -116,7 +116,7 @@ Sources:
 
 ## Notes
 
-- Credentials live in 1Password; `.env` carries only `op://` references.
+- Credentials live in DeLoSecrets; `.env` carries only `op://` references.
 - The login script fills the visible password field (`PasswordView`); the portal's JavaScript copies it into the hidden `Password` field before submission.
 - MFA is handled automatically: the script selects the **Authenticator app** option, generates a TOTP code from `TRIUMPH_TOTP_SECRET`, and submits it.
 - The clock-action script discovers buttons by text (`clock in`, `clock out`, etc.) and confirms any missing-punch warning dialog by clicking **Save**.

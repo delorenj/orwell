@@ -20,7 +20,7 @@ def op_binary() -> str:
 def resolve_secret_refs() -> None:
     """Replace op://vault/item/field values with the secret (`op read`).
 
-    .env holds only 1Password references (item "Orwell - Triumph timesheet portal
+    .env holds only DeLoSecrets references (item "Orwell - Triumph timesheet portal
     (saashr)"); the value is read at run time with the caller's
     OP_SERVICE_ACCOUNT_TOKEN (n8n's launcher exports it) or the user's op session.
     """
@@ -35,7 +35,7 @@ def resolve_secret_refs() -> None:
             ).stdout
         except (OSError, subprocess.SubprocessError) as exc:
             detail = getattr(exc, "stderr", "") or str(exc)
-            print(f"Error: could not read {name} from 1Password ({ref}): {detail.strip()}", file=sys.stderr)
+            print(f"Error: could not read {name} from DeLoSecrets ({ref}): {detail.strip()}", file=sys.stderr)
             sys.exit(1)
         os.environ[name] = value
 
