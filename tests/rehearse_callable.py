@@ -78,7 +78,7 @@ def main():
             python_id = run("docker", "create", "--pull", "never", "--name", "infr184-orwell-python-" + suffix,
                             "--network", "none", *common, PYTHON,
                             "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/fixture/home", "TMPDIR=/fixture/state",
-                            "ORWELL_CALL_TOKEN=" + TOKEN,
+                            "ORWELL_CALL_TOKEN=" + TOKEN, "ORWELL_BOUNDARY_PORT=18085",
                             "/usr/local/bin/python", "-B", "/fixture/tests/fixture_server.py",
                             "--port", "18084", "--state-root", "/fixture/state", "--provider", "fixture").stdout.strip()
             ids.append(python_id)
@@ -101,7 +101,7 @@ def main():
                          "--network", "container:" + python_id, *common, N8N,
                          "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/fixture/home", "TMPDIR=/fixture/state",
                          "NODE_PATH=/usr/local/lib/node_modules/n8n/node_modules", "ORWELL_CALL_PORT=18084",
-                         "ORWELL_CALL_TOKEN=" + TOKEN, "node", "/fixture/harness.cjs", "/fixture/state", "/fixture/package").stdout.strip()
+                         "ORWELL_CALL_TOKEN=" + TOKEN, "ORWELL_BOUNDARY_PORT=18085", "node", "/fixture/harness.cjs", "/fixture/state", "/fixture/package").stdout.strip()
             ids.append(n8n_id)
             run("docker", "cp", "-a", str(stage) + "/.", n8n_id + ":/fixture")
             info = json.loads(run("docker", "inspect", n8n_id).stdout)[0]
@@ -114,6 +114,9 @@ def main():
             receipt["n8n_exit_code"] = exit_code
             if exit_code or result.returncode:
                 raise RuntimeError(f"n8n harness failed: {result.stderr}\n{result.stdout}")
+            logs = run("docker", "logs", python_id, check=False)
+            (output / "python.stdout.txt").write_text(logs.stdout)
+            (output / "python.stderr.txt").write_text(logs.stderr)
             proof_line = next(line for line in result.stdout.splitlines() if line.startswith("ORWELL_PROOF="))
             receipt["proof"] = json.loads(proof_line.split("=", 1)[1])
             run("docker", "cp", python_id + ":/fixture/state/events.jsonl", str(output / "provider-events.jsonl"))

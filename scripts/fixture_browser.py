@@ -12,7 +12,7 @@ def fixture_root():
     root = Path(raw)
     if not raw or not root.is_absolute() or root.is_symlink() or root.resolve() != root:
         raise RuntimeError("An absolute canonical fixture root is required")
-    for name in (".orwell-fixture", "clock.json", "events.jsonl", "outputs", "scenario.json"):
+    for name in (".orwell-fixture", "clock.json", "events.jsonl", "outputs", "scenario.json", "delay.consumed"):
         if (root / name).is_symlink():
             raise RuntimeError("Fixture links refused")
     if Path.cwd() != root or (root / ".orwell-fixture").read_text() != "disposable-orwell-fixture-v1\n":
@@ -119,10 +119,21 @@ class Provider:
     @staticmethod
     async def log_in(page):
         root = fixture_root()
-        scenario = root / "scenario.json"
-        delay = json.loads(scenario.read_text()).get("delaySeconds", 0) if scenario.exists() else 0
+        scenario_path = root / "scenario.json"
+        scenario = json.loads(scenario_path.read_text()) if scenario_path.exists() else {}
+        delay = scenario.get("delaySeconds", 0)
         if type(delay) not in (int, float) or not 0 <= delay <= 10:
             raise RuntimeError("Invalid fixture delay")
+        # Occupancy probes: delay only the first provider call, so queued requests
+        # behind it run at full speed (mirrors an owner busy on an unrelated call).
+        if type(scenario.get("delayOnce", False)) is not bool:
+            raise RuntimeError("Invalid fixture delayOnce")
+        if scenario.get("delayOnce", False):
+            marker = root / "delay.consumed"
+            if marker.exists():
+                delay = 0
+            else:
+                marker.write_text("consumed\n")
         event("fake-login-no-credentials")
         await asyncio.sleep(delay)
 

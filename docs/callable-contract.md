@@ -45,23 +45,51 @@ Request body, exact keys, version 1:
 {"version":1,"operation":"state","timeoutSeconds":30}
 ```
 
-Authorization is `Bearer <deployment-token>`, compared constant-time server-side.
-JSON content type, fixed route, maximum 256 request bytes, integer timeout
-1–600 seconds; reject unknown/duplicate keys, booleans/fractional timeouts,
-unsupported operations, transfer encoding and missing/duplicate lengths.
-One serialized invocation at a time, eight pending connections, two-second
-socket inactivity timeout and three-second absolute request-parse deadline.
-Requests/headers are not logged. Caller deadline is
-absolute operation timeout + 3 seconds (includes connect/response, not extended
-by slow response chunks). Provider stdout+stderr combined limit 64 KiB,
-nonblocking reads, process-group kill/reap on timeout/failure/success, no shell.
-Timeout is HTTP 504; failed provider is redacted HTTP 502. No automated retry:
-a timeout can have an uncertain native external effect. Re-read state under a
-reviewed recovery policy before any future real retry.
+Authorization is `Bearer <deployment-token>`, compared constant-time server-side;
+missing or duplicate Authorization fields are refused. JSON content type, fixed
+route, maximum 256 request bytes, integer timeout 1–600 seconds; reject
+unknown/duplicate keys, booleans/fractional timeouts, unsupported operations,
+**any presence** of Transfer-Encoding (including empty/duplicate fields), and
+missing/duplicate lengths.
 
-Unknown/duplicate keys and malformed inputs cannot execute a provider. The
-three-second parse deadline, provider output ceiling and process-group timeout,
-and caller response limit/absolute slow-drip deadline have executable regressions.
+Callable clients must send exactly one `X-Orwell-Deadline-Ns` field: decimal
+Linux `CLOCK_MONOTONIC` nanoseconds, stamped **before connect** as now +
+(timeoutSeconds + 3) seconds. The compiled node uses `process.hrtime.bigint()`
+and the server uses `time.monotonic_ns()`. Both must share the same kernel and
+monotonic time namespace; remote hosts or offset time namespaces are unsupported.
+This source-only candidate changes the unreleased callable protocol: older
+callable clients without that field fail closed (400), never get a fresh
+accept-time budget. Native/default transport is unchanged. The exact three-key
+JSON body remains unchanged. Missing/duplicate/malformed/overlong deadlines
+are 400; expired or insufficient admission budget is 504.
+
+One serialized provider at a time, eight pending connections, two-second socket
+inactivity timeout and three-second absolute request-parse deadline. A queued
+socket is not admitted work: the serialized owner may send its refusal only
+after earlier work ends, but the node stops waiting at its original deadline.
+Queue, connect and parse time all consume the original three-second transport
+allowance. Before spawning a provider, the server reserves its entire requested
+timeout plus 100ms response margin inside the original caller deadline, rejecting
+if that no longer fits. Provider runtime is also capped at that absolute deadline
+minus the margin, never restarted after queueing. This preserves bounded
+admission without a second worker/thread pool or platform-specific packet
+timestamps. No automatic retries or concurrent provider calls are introduced.
+
+Requests/headers are not logged. Slow response chunks do not extend the node's
+absolute deadline. Provider stdout+stderr combined limit 64 KiB, nonblocking
+reads, process-group kill/reap on timeout/failure/success, no shell. Timeout is
+HTTP 504; failed provider is redacted HTTP 502. A timeout cannot undo an already
+completed real external action, and an already-started action may have an
+uncertain effect despite process termination. Re-read state under a reviewed
+recovery policy before any future real retry; this is not cancellation or
+exactly-once delivery.
+
+Malformed framing/deadlines cannot execute a provider. Real production CLI
+regressions occupy a slow inert state read, expire a short-deadline actual node
+action, then fence the serialized queue with a successful state read and assert
+no later provider launch/click. Raw empty/duplicate Transfer-Encoding variants
+all refuse with zero provider events. Parse deadlines, output ceilings,
+process-group timeout and client response bounds also have regressions.
 
 Response (200), `state` is populated for `state`, otherwise null:
 
@@ -128,7 +156,12 @@ runs native n8n `PackageDirectoryLoader`, then the **actual compiled Orwell
 node's execute method**, HTTP interface, fixed genuine state/action scripts and
 fake browser/clock boundary. It verifies state/in/idempotent-in/out/state,
 node/server refusals, auth/path/body limits, genuine unknown/error state guards
-and hard provider timeout without a click. It inspects loopback-only routes and
+and hard provider timeout without a click. A separate production server CLI in
+the same isolated Python container serves raw Transfer-Encoding regressions and
+the actual-node queued-deadline regression; it is not monkey-patched/subclassed.
+The test control server supplies inert state/delay/event observation only during
+that regression. The queued action is observed after a successful read fences
+the production server queue. The harness inspects loopback-only routes and
 probes denied host bridge, host-native-n8n, LAN, tailnet, IPv4/IPv6 internet.
 Cleanup removes only the two exact owned container IDs and verifies absence.
 `receipt.json`, n8n stdout/stderr and independent provider event log persist.

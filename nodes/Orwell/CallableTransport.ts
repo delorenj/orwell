@@ -14,10 +14,14 @@ export async function callOrwell(operation: string, timeoutSeconds: number): Pro
 		throw new Error('Orwell callable transport is not configured');
 	}
 	const body = JSON.stringify({ version: 1, operation, timeoutSeconds });
+	// Linux same-kernel CLOCK_MONOTONIC deadline includes the server's accept backlog.
+	const budgetMs = (timeoutSeconds + 3) * 1000;
+	const deadlineNs = process.hrtime.bigint() + BigInt(budgetMs) * 1_000_000n;
 	return await new Promise<IDataObject>((resolve, reject) => {
 		const request = http.request({
 			host: '127.0.0.1', port: +portText, path: '/v1/clock', method: 'POST',
 			agent: false, headers: {
+				'X-Orwell-Deadline-Ns': deadlineNs.toString(),
 				'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body),
 				Authorization: `Bearer ${token}`,
 			},
@@ -50,7 +54,8 @@ export async function callOrwell(operation: string, timeoutSeconds: number): Pro
 			});
 		});
 		// Absolute deadline, not the socket inactivity timeout (slow-drip bodies cannot extend it).
-		const deadline = setTimeout(() => request.destroy(new Error('Orwell callable deadline exceeded')), (timeoutSeconds + 3) * 1000);
+		const remainingMs = Number(deadlineNs - process.hrtime.bigint()) / 1_000_000;
+		const deadline = setTimeout(() => request.destroy(new Error('Orwell callable deadline exceeded')), Math.max(0, remainingMs));
 		request.on('close', () => clearTimeout(deadline));
 		request.on('error', () => reject(new Error('Orwell callable unavailable or deadline exceeded')));
 		request.end(body);

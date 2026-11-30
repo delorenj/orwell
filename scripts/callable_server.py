@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 SCRIPTS = Path(__file__).resolve().parent
 MAX_BYTES = 65536
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{32,128}\Z")
+DEADLINE_HEADER = "X-Orwell-Deadline-Ns"
 
 
 def validate_request(value):
@@ -32,7 +33,7 @@ def validate_request(value):
     return value
 
 
-def run_operation(request, root, provider):
+def run_operation(request, root, provider, *, admit_before=None, deadline=None):
     """The caller cannot choose an executable, script, cwd, env, path or arguments."""
     operation = request["operation"]
     script = SCRIPTS / ("04_clock_state.py" if operation == "state" else "03_clock_action.py")
@@ -45,6 +46,11 @@ def run_operation(request, root, provider):
         env["ORWELL_FIXTURE_ROOT"] = str(root)
     # Native auth remains owner-local; no caller credentials, display or environment is passed.
     started = time.monotonic()
+    if admit_before is not None and started >= admit_before:
+        raise TimeoutError("queue-deadline")
+    provider_deadline = started + request["timeoutSeconds"]
+    if deadline is not None:
+        provider_deadline = min(provider_deadline, deadline)
     proc = subprocess.Popen(command, cwd=root, env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, start_new_session=True)
     assert proc.stdout is not None and proc.stderr is not None
@@ -54,7 +60,7 @@ def run_operation(request, root, provider):
         for name in buffers:
             selector.register(getattr(proc, name), selectors.EVENT_READ, name)
         while selector.get_map():
-            remaining = request["timeoutSeconds"] - (time.monotonic() - started)
+            remaining = provider_deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("operation-timeout")
             for key, _mask in selector.select(min(remaining, 0.1)):
@@ -65,7 +71,7 @@ def run_operation(request, root, provider):
                     buffers[key.data].extend(data)
                     if sum(map(len, buffers.values())) > MAX_BYTES:
                         raise ValueError("provider-output-limit")
-        remaining = request["timeoutSeconds"] - (time.monotonic() - started)
+        remaining = provider_deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("operation-timeout")
         proc.wait(timeout=remaining)
@@ -119,18 +125,32 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            # An expired caller may already have closed its queued connection.
+            pass
         self.close_connection = True
 
     def do_POST(self):
         try:
             if self.path != "/v1/clock":
                 return self.reply(404, {"error": "not-found"})
-            if not hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + self.server.token):
+            auth = self.headers.get_all("Authorization", [])
+            if not auth:
                 return self.reply(401, {"error": "unauthorized"})
+            if len(auth) != 1:
+                return self.reply(400, {"error": "duplicate-authorization"})
+            if not hmac.compare_digest(auth[0], "Bearer " + self.server.token):
+                return self.reply(401, {"error": "unauthorized"})
+            # Any Transfer-Encoding occurrence (any value, even empty) is framing
+            # this fixed server does not implement; headers.get() would see only
+            # the first line, letting an empty first value mask a later chunked.
+            if self.headers.get_all("Transfer-Encoding", []):
+                return self.reply(400, {"error": "transfer-encoding-refused"})
             lengths = self.headers.get_all("Content-Length", [])
-            if self.headers.get("Transfer-Encoding") or len(lengths) != 1 or not lengths[0].isdigit():
+            if len(lengths) != 1 or not lengths[0].isdigit():
                 return self.reply(400, {"error": "invalid-length"})
             length = int(lengths[0])
             if not 0 < length <= 256:
@@ -148,11 +168,26 @@ class Handler(BaseHTTPRequestHandler):
             if len(raw) != length:
                 raise ValueError("short-body")
             request = validate_request(json.loads(raw, object_pairs_hook=unique_pairs))
+            deadlines = self.headers.get_all(DEADLINE_HEADER, [])
+            if len(deadlines) != 1 or not re.fullmatch(r"[0-9]{1,20}", deadlines[0]):
+                return self.reply(400, {"error": "invalid-deadline"})
+            deadline_ns = int(deadlines[0])
+            remaining_ns = deadline_ns - time.monotonic_ns()
+            if remaining_ns > (request["timeoutSeconds"] + 3) * 1_000_000_000:
+                return self.reply(400, {"error": "invalid-deadline"})
             self.parse_deadline.cancel()
         except (ValueError, TypeError, TimeoutError):
             return self.reply(400, {"error": "invalid-request"})
+        # The client stamps CLOCK_MONOTONIC before connect, not when we accept.
+        # Queue + parse may consume only the 3s transport allowance. Reserve the
+        # complete provider timeout and 100ms response margin before admission.
+        admit_before = deadline_ns / 1_000_000_000 - request["timeoutSeconds"] - 0.1
+        if time.monotonic() >= admit_before:
+            return self.reply(504, {"error": "queue-deadline"})
         try:
-            return self.reply(200, run_operation(request, self.server.root, self.server.provider))
+            return self.reply(200, run_operation(request, self.server.root, self.server.provider,
+                                                 admit_before=admit_before,
+                                                 deadline=deadline_ns / 1_000_000_000 - 0.1))
         except (TimeoutError, subprocess.TimeoutExpired):
             return self.reply(504, {"error": "operation-timeout"})
         except (ValueError, RuntimeError, OSError):
@@ -195,6 +230,8 @@ def main():
             fixture_root()
         finally:
             os.chdir(previous)
+    if sys.platform != "linux":
+        parser.error("Callable deadlines require Linux same-kernel CLOCK_MONOTONIC clients")
     server = Server(("127.0.0.1", args.port), Handler)
     server.root, server.provider, server.token = root, args.provider, token
     print(json.dumps({"ready": True, "contract": 1, "provider": args.provider}), flush=True)

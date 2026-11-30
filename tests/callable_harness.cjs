@@ -31,10 +31,11 @@ async function execute(operation, extra = {}, fail = false) {
 }
 function post(body, options = {}) {
   return new Promise((resolve, reject) => {
-    const request = http.request({ host: '127.0.0.1', port: +process.env.ORWELL_CALL_PORT,
+    const request = http.request({ host: '127.0.0.1', port: +(options.port || process.env.ORWELL_CALL_PORT),
       path: options.path || '/v1/clock', method: 'POST',
       headers: { Authorization: 'Bearer ' + (options.token || process.env.ORWELL_CALL_TOKEN),
-        'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+        'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body),
+        'X-Orwell-Deadline-Ns': String(process.hrtime.bigint() + 5_000_000_000n) },
     }, response => { let result = ''; response.on('data', x => result += x); response.on('end', () => resolve({ status: response.statusCode, body: result })); });
     request.setTimeout(3000, () => request.destroy(new Error('probe timeout')));
     request.on('error', reject); request.end(body);
@@ -83,6 +84,68 @@ async function clientBounds() {
       await new Promise(resolve => server.close(resolve));
       process.env.ORWELL_CALL_PORT = oldPort;
     }
+  }
+}
+async function productionBoundary() {
+  const controlPort = process.env.ORWELL_CALL_PORT;
+  const boundaryPort = process.env.ORWELL_BOUNDARY_PORT;
+  if (!boundaryPort) return; // Local native-default fixture has no control server.
+  const readEvents = async () => JSON.parse((await post('{"events":true}', { path: '/_fixture', port: controlPort })).body).events;
+  const before = await readEvents();
+  const body = '{"version":1,"operation":"in","timeoutSeconds":2}';
+  const framing = [];
+  for (const headers of [
+    ['Transfer-Encoding:'], ['Transfer-Encoding:', 'Transfer-Encoding: chunked'],
+    ['Transfer-Encoding: chunked', 'Transfer-Encoding:'], ['Transfer-Encoding: identity'],
+  ]) {
+    const response = await new Promise((resolve, reject) => {
+      const socket = net.connect({ host: '127.0.0.1', port: +boundaryPort });
+      const chunks = [];
+      const timer = setTimeout(() => { socket.destroy(); reject(new Error('raw framing deadline')); }, 4000);
+      socket.on('connect', () => socket.end([
+        'POST /v1/clock HTTP/1.1', 'Host: 127.0.0.1',
+        'Authorization: Bearer ' + process.env.ORWELL_CALL_TOKEN, 'Content-Type: application/json',
+        'Content-Length: ' + Buffer.byteLength(body),
+        'X-Orwell-Deadline-Ns: ' + (process.hrtime.bigint() + 5_000_000_000n),
+        ...headers, '', body,
+      ].join('\r\n')));
+      socket.on('data', chunk => chunks.push(chunk));
+      socket.on('error', reject);
+      socket.on('close', () => { clearTimeout(timer); resolve(Buffer.concat(chunks).toString()); });
+    });
+    assert.match(response, /^HTTP\/1\.[01] 400 /);
+    framing.push({ headers, status: 400 });
+    assert.equal((await readEvents()).length, before.length);
+  }
+  await post('{"status":"clocked_out","delaySeconds":6,"delayOnce":true}', { path: '/_fixture', port: controlPort });
+  process.env.ORWELL_CALL_PORT = boundaryPort;
+  try {
+    const slow = execute('state', { timeoutSeconds: 10 });
+    const loginDeadline = Date.now() + 3000;
+    while (!(await readEvents()).slice(before.length).some(x => x.event === 'fake-login-no-credentials')) {
+      assert.ok(Date.now() < loginDeadline, 'busy read did not enter fixture');
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    const start = Date.now();
+    const result = await execute('in', { timeoutSeconds: 1 }, true);
+    const elapsed = Date.now() - start;
+    assert.equal(result[0][0].json.success, false);
+    assert.ok(elapsed >= 3800 && elapsed < 5000, elapsed);
+    assert.equal((await slow)[0][0].json.state.derived_status, 'clocked_out');
+    // This successful read is behind the stale action in the same serialized
+    // production server. It fences the queue, rather than checking too early.
+    assert.equal((await execute('state'))[0][0].json.state.derived_status, 'clocked_out');
+    const later = (await readEvents()).slice(before.length);
+    assert.equal(later.filter(x => x.event.startsWith('fake-click:')).length, 0);
+    assert.equal(later.filter(x => x.event === 'fake-login-no-credentials').length, 2);
+    evidence.productionBoundary = { entrypoint: 'scripts/callable_server.py CLI (no subclass)',
+      framing, clientElapsedMs: elapsed, queuedResult: result[0][0].json,
+      observedAtMs: Date.now() - start, laterEvents: later, noLaterClick: true };
+    evidence.checks.push('production-CLI-any-transfer-encoding-refused-with-zero-provider-events',
+      'production-CLI-slow-read-short-node-action-no-post-deadline-provider-or-click');
+  } finally {
+    process.env.ORWELL_CALL_PORT = controlPort;
+    await post('{"delaySeconds":0}', { path: '/_fixture', port: controlPort });
   }
 }
 async function denied(host, label, port = 443) {
@@ -172,6 +235,7 @@ async function denied(host, label, port = 443) {
     assert.equal(native[0][0].json.scriptPath, path.join(root, 'scripts/04_clock_state.py'));
     evidence.checks.push('missing-transport-native-default-actual-fixed-fixture-script');
   }
+  await productionBoundary();
   await clientBounds();
   evidence.checks.push('actual-client-response-byte-limit-and-absolute-slow-drip-deadline');
   const events = nativePython
