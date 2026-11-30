@@ -114,6 +114,13 @@ Sources:
 - https://docs.n8n.io/integrations/creating-nodes/build/programmatic-style-node
 - https://github.com/n8n-io/n8n-nodes-starter
 
+## Opt-in callable owner interface
+
+Container compatibility uses the source-owned bounded `state` / `in` / `out`
+Adapter described in [docs/callable-contract.md](docs/callable-contract.md).
+Native remains the default. The callable transport and fake-browser rehearsal
+are source candidates, not a production installation or real-clock qualification.
+
 ## Notes
 
 - Credentials live in DeLoSecrets; `.env` carries only `op://` references.

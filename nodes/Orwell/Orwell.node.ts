@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 
 import type { IDataObject, IExecuteFunctions, INodeExecutionData, INodePropertyOptions, INodeType, INodeTypeDescription } from 'n8n-workflow';
 import { NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
+import { callOrwell } from './CallableTransport';
 
 const execFileAsync = promisify(execFile);
 
@@ -156,6 +157,18 @@ export class Orwell implements INodeType {
 		usableAsTool: true,
 		properties: [
 			{
+				displayName: 'Transport',
+				name: 'transport',
+				type: 'options',
+				options: [
+					{ name: 'Native (Legacy)', value: 'native' },
+					{ name: 'Owner Callable (Opt-In)', value: 'callable' },
+				],
+				default: 'native',
+				noDataExpression: true,
+				description: 'Callable uses only the deployment-owned loopback endpoint; repository and Python paths are ignored',
+			},
+			{
 				displayName: 'Operation',
 				name: 'operation',
 				type: 'options',
@@ -199,6 +212,14 @@ export class Orwell implements INodeType {
 		for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
 			try {
 				const operation = this.getNodeParameter('operation', itemIndex) as OrwellOperation;
+				const transport = this.getNodeParameter('transport', itemIndex, 'native') as string;
+				if (transport === 'callable') {
+					const timeout = this.getNodeParameter('timeoutSeconds', itemIndex) as number;
+					const result = await callOrwell(operation, timeout);
+					returnData.push({ json: result, pairedItem: itemIndex });
+					continue;
+				}
+				if (transport !== 'native') throw new Error('Invalid Orwell transport');
 				const repoPath = this.getNodeParameter('repoPath', itemIndex) as string;
 				const pythonPath = resolvePythonPath(
 					repoPath,

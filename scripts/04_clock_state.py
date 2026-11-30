@@ -1,9 +1,7 @@
 import asyncio
 import json
 
-from camoufox.async_api import AsyncCamoufox
-
-from auth import log_in, navigate_to_timesheet
+from browser_provider import AsyncCamoufox, log_in, navigate_to_timesheet
 from clock_state import collect_clock_state, wait_for_clock_controls
 
 
