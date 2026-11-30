@@ -13,6 +13,7 @@ import sys
 import time
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from io import BufferedIOBase
 
 SCRIPTS = Path(__file__).resolve().parent
 MAX_BYTES = 65536
@@ -93,6 +94,24 @@ def run_operation(request, root, provider, *, admit_before=None, deadline=None):
         proc.stderr.close()
 
 
+class StrictHeaderReader(BufferedIOBase):
+    """Gate raw header lines before the email-backed HTTP parser can drop them."""
+    def __init__(self, stream):
+        super().__init__()
+        self.stream = stream
+        self.complete = False
+
+    def readline(self, size: int | None = -1):
+        line = self.stream.readline(-1 if size is None else size)
+        if line == b"\r\n":
+            self.complete = True
+        elif not re.fullmatch(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+:[\x20-\x7e]*\r\n", line):
+            # No whitespace in names, colonless lines, obs-fold, controls,
+            # non-ASCII values, bare LF/CR or unterminated header blocks.
+            raise ValueError("invalid-header-line")
+        return line
+
+
 class Handler(BaseHTTPRequestHandler):
     server: "Server"
     server_version = "OrwellContract/1"
@@ -115,6 +134,22 @@ class Handler(BaseHTTPRequestHandler):
             super().handle_one_request()
         finally:
             self.parse_deadline.cancel()
+
+    def parse_request(self):
+        stream = self.rfile
+        headers = StrictHeaderReader(stream)
+        self.rfile = headers
+        try:
+            if not super().parse_request():
+                return False
+            if not headers.complete or self.headers.defects or self.headers.get_payload():
+                raise ValueError("invalid-header-block")
+            return True
+        except ValueError:
+            self.reply(400, {"error": "invalid-headers"})
+            return False
+        finally:
+            self.rfile = stream
 
     def log_message(self, format, *args):
         pass

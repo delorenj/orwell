@@ -50,7 +50,14 @@ missing or duplicate Authorization fields are refused. JSON content type, fixed
 route, maximum 256 request bytes, integer timeout 1–600 seconds; reject
 unknown/duplicate keys, booleans/fractional timeouts, unsupported operations,
 **any presence** of Transfer-Encoding (including empty/duplicate fields), and
-missing/duplicate lengths.
+missing/duplicate lengths. Before trusting the parsed header map or reading a
+body, the server validates every raw header line: ASCII token field name,
+immediate colon, printable ASCII value, CRLF ending and an explicit empty CRLF
+terminator. Name whitespace, colonless lines, obs-fold, controls (including tabs),
+non-ASCII and bare LF/CR are refused (400). Parser defects or an ignored remainder
+also refuse. This deliberately narrower-than-general-HTTP contract prevents a
+malformed suffix hiding Transfer-Encoding or duplicate mandatory fields; it does
+not implement a general HTTP parser.
 
 Callable clients must send exactly one `X-Orwell-Deadline-Ns` field: decimal
 Linux `CLOCK_MONOTONIC` nanoseconds, stamped **before connect** as now +
@@ -88,7 +95,10 @@ Malformed framing/deadlines cannot execute a provider. Real production CLI
 regressions occupy a slow inert state read, expire a short-deadline actual node
 action, then fence the serialized queue with a successful state read and assert
 no later provider launch/click. Raw empty/duplicate Transfer-Encoding variants
-all refuse with zero provider events. Parse deadlines, output ceilings,
+all refuse with zero provider events, as do the six malformed-line/hidden-field
+review repros plus obs-fold, non-token names and control-byte cases. The no-egress
+harness then exercises the actual node's allowed state/in/idempotent-in/out/state
+path on the same production CLI. Parse deadlines, output ceilings,
 process-group timeout and client response bounds also have regressions.
 
 Response (200), `state` is populated for `state`, otherwise null:

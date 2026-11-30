@@ -97,6 +97,12 @@ async function productionBoundary() {
   for (const headers of [
     ['Transfer-Encoding:'], ['Transfer-Encoding:', 'Transfer-Encoding: chunked'],
     ['Transfer-Encoding: chunked', 'Transfer-Encoding:'], ['Transfer-Encoding: identity'],
+    ['Transfer-Encoding : chunked'], ['Transfer-Encoding\t: chunked'],
+    ['Broken-Header', 'Transfer-Encoding: chunked'],
+    ['X-Invalid : value', 'Transfer-Encoding: chunked'],
+    ['Broken-Header', 'X-Orwell-Deadline-Ns: 0'],
+    ['Broken-Header', 'Authorization: Bearer invalid'],
+    [' folded'], ['\tfolded'], ['Bad(Name): value'], ['X-Control: a\x00b'],
   ]) {
     const response = await new Promise((resolve, reject) => {
       const socket = net.connect({ host: '127.0.0.1', port: +boundaryPort });
@@ -141,8 +147,20 @@ async function productionBoundary() {
     evidence.productionBoundary = { entrypoint: 'scripts/callable_server.py CLI (no subclass)',
       framing, clientElapsedMs: elapsed, queuedResult: result[0][0].json,
       observedAtMs: Date.now() - start, laterEvents: later, noLaterClick: true };
-    evidence.checks.push('production-CLI-any-transfer-encoding-refused-with-zero-provider-events',
+    evidence.checks.push('production-CLI-strict-framing-refused-with-zero-provider-events',
       'production-CLI-slow-read-short-node-action-no-post-deadline-provider-or-click');
+    const allowedBefore = (await readEvents()).length;
+    assert.equal((await execute('state'))[0][0].json.state.derived_status, 'clocked_out');
+    assert.equal((await execute('in'))[0][0].json.success, true);
+    assert.equal((await execute('state'))[0][0].json.state.derived_status, 'clocked_in');
+    assert.equal((await execute('in'))[0][0].json.success, true);
+    assert.equal((await execute('out'))[0][0].json.success, true);
+    assert.equal((await execute('state'))[0][0].json.state.derived_status, 'clocked_out');
+    const allowedEvents = (await readEvents()).slice(allowedBefore);
+    assert.equal(allowedEvents.filter(x => x.event === 'fake-click:clock in').length, 1);
+    assert.equal(allowedEvents.filter(x => x.event === 'fake-click:clock out').length, 1);
+    evidence.productionBoundary.allowedEvents = allowedEvents;
+    evidence.checks.push('production-CLI-actual-node-state-in-idempotent-in-out-state');
   } finally {
     process.env.ORWELL_CALL_PORT = controlPort;
     await post('{"delaySeconds":0}', { path: '/_fixture', port: controlPort });
@@ -241,8 +259,9 @@ async function denied(host, label, port = 443) {
   const events = nativePython
     ? fs.readFileSync(path.join(root, 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
     : JSON.parse((await post('{"events":true}', { path: '/_fixture' })).body).events;
-  assert.equal(events.filter(x => x.event === 'fake-click:clock in').length, 1);
-  assert.equal(events.filter(x => x.event === 'fake-click:clock out').length, 1);
+  const expectedClicks = evidence.productionBoundary ? 2 : 1;
+  assert.equal(events.filter(x => x.event === 'fake-click:clock in').length, expectedClicks);
+  assert.equal(events.filter(x => x.event === 'fake-click:clock out').length, expectedClicks);
   evidence.events = events;
   console.log('ORWELL_PROOF=' + JSON.stringify(evidence));
 })().catch(error => { console.error(error); process.exitCode = 1; });

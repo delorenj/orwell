@@ -218,6 +218,38 @@ class HttpFramingTest(RealServerFixture):
                 self.assertEqual(self.provider_events(), [])
         self.assertEqual(self.clock_status(), "clocked_out")
 
+    def test_malformed_lines_cannot_hide_transfer_encoding_or_duplicates(self):
+        body = b'{"version":1,"operation":"in","timeoutSeconds":2}'
+        variants = [
+            [b"Transfer-Encoding : chunked"],
+            [b"Transfer-Encoding\t: chunked"],
+            [b"Broken-Header", b"Transfer-Encoding: chunked"],
+            [b"X-Invalid : value", b"Transfer-Encoding: chunked"],
+            [b"Broken-Header", b"X-Orwell-Deadline-Ns: 0"],
+            [b"Broken-Header", b"Authorization: Bearer invalid"],
+        ]
+        for headers in variants:
+            with self.subTest(headers=headers):
+                # Every mandatory header is before the malformed suffix.
+                status, _ = self.raw(self.request_head(
+                    [b"Content-Length: " + str(len(body)).encode(), *headers], body,
+                    [b"X-Orwell-Deadline-Ns: " + str(time.monotonic_ns() + 5 * 10**9).encode()]))
+                self.assertEqual(status, 400)
+                self.assertEqual(self.provider_events(), [])
+                self.assertEqual(self.clock_status(), "clocked_out")
+
+    def test_obs_fold_controls_and_non_token_names_refused_before_body(self):
+        variants = [b" folded", b"\tfolded", b"Bad(Name): value", b": empty-name",
+                    b"X-Bare-LF: value\nX-Next: value"]
+        variants += [b"X-Control: a" + bytes([byte]) + b"b" for byte in [*range(32), 127, 128, 255]]
+        for header in variants:
+            with self.subTest(header=header):
+                # Withhold the declared body: syntax must be refused before read().
+                status, _ = self.raw(self.request_head([b"Content-Length: 49", header], b""))
+                self.assertEqual(status, 400)
+                self.assertEqual(self.provider_events(), [])
+        self.assertEqual(self.clock_status(), "clocked_out")
+
     def test_well_formed_request_still_serves(self):
         body = b'{"version":1,"operation":"state","timeoutSeconds":3}'
         status, _raw = self.raw(self.request_head([b"Content-Length: " + str(len(body)).encode()]))
