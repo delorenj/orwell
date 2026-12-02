@@ -1,8 +1,9 @@
 import asyncio
 import json
+import sys
 
 from browser_provider import AsyncCamoufox, log_in, navigate_to_timesheet
-from clock_state import collect_clock_state, wait_for_clock_controls
+from clock_state import ClockPortalBlocked, collect_clock_state, wait_for_clock_controls
 
 
 async def detect_clock_state():
@@ -20,4 +21,9 @@ async def detect_clock_state():
 
 
 if __name__ == "__main__":
-    asyncio.run(detect_clock_state())
+    try:
+        asyncio.run(detect_clock_state())
+    except ClockPortalBlocked as blocked:
+        # One readable line instead of a Playwright traceback: the n8n node puts it in the execution error.
+        print(f"ClockPortalBlocked: {blocked}", file=sys.stderr)
+        sys.exit(2)

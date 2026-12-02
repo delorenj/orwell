@@ -265,18 +265,57 @@ def state_summary(state: dict[str, Any]) -> str:
     )
 
 
-async def wait_for_clock_controls(page):
+class ClockPortalBlocked(RuntimeError):
+    """The portal put up a dialog instead of the clock controls (a locked timesheet, an expired account)."""
+
+
+# A visible dialog that stands in for the controls. Triumph answers a timesheet it
+# will not open with an "Oh no!" modal ("Date requested ... falls after last
+# accessible date ..."); without this check the wait burned its whole timeout and
+# the caller only saw a Playwright TimeoutError (2026-12-02).
+_BLOCKING_DIALOG_JS = """() => {
+    const candidates = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], .modal, [class*="dialog" i], [class*="modal" i]');
+    // The innermost visible match that holds a button (the dialog itself, not a page wrapper whose class mentions "modal").
+    let best = null;
+    for (const el of candidates) {
+        const style = window.getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        if (style.visibility === 'hidden' || style.display === 'none' || rect.width === 0 || rect.height === 0) continue;
+        if (!el.querySelector('button')) continue;
+        const text = (el.innerText || '').replace(/\\s+/g, ' ').trim();
+        if (text && text.length < 1000 && (best === null || text.length < best.length)) best = text;
+    }
+    return best;
+}"""
+
+
+async def wait_for_clock_controls(page, timeout: int = 20_000):
+    """Wait for a clock button; raise ClockPortalBlocked at once if the portal shows a dialog instead."""
     await page.wait_for_function(
-        """(labels) => {
+        """([labels, dialogJs]) => {
             const buttons = Array.from(document.querySelectorAll('button'));
-            return buttons.some((button) => {
+            const controls = buttons.some((button) => {
                 const text = (button.innerText || button.textContent || '').trim().toLowerCase();
                 const style = window.getComputedStyle(button);
                 const rect = button.getBoundingClientRect();
                 const visible = style.visibility !== 'hidden' && style.display !== 'none' && rect.width > 0 && rect.height > 0;
                 return visible && labels.some((label) => text.includes(label));
             });
+            return controls || (0, eval)(dialogJs)() !== null;
         }""",
-        arg=ALL_ACTION_LABELS,
-        timeout=20_000,
+        arg=[ALL_ACTION_LABELS, _BLOCKING_DIALOG_JS],
+        timeout=timeout,
     )
+    labels = await page.evaluate(
+        """(labels) => Array.from(document.querySelectorAll('button')).some((b) => {
+            const t = (b.innerText || b.textContent || '').trim().toLowerCase();
+            const r = b.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && labels.some((l) => t.includes(l));
+        })""",
+        ALL_ACTION_LABELS,
+    )
+    if labels:
+        return
+    dialog = await page.evaluate(_BLOCKING_DIALOG_JS)
+    if dialog:
+        raise ClockPortalBlocked(f"clock portal shows a dialog instead of the clock controls: {dialog}")
